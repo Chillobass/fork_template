@@ -4,10 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Chillobass/fork_template/internal/infra/retry"
 )
 
 type Config struct {
@@ -17,6 +20,8 @@ type Config struct {
 	Positions       PositionsConfig
 	Push            PushConfig
 	Broker          BrokerConfig
+	Cache           CacheConfig
+	Retry           retry.Policy
 	LogLevel        slog.Level
 	ShutdownTimeout time.Duration
 }
@@ -46,7 +51,15 @@ type PositionsConfig struct {
 	ScanBatchSize int
 }
 
+type CacheConfig struct {
+	Shards     int
+	TTL        time.Duration
+	MaxEntries int
+}
+
 type PushConfig struct {
+	RPS            int
+	Burst          int
 	GRPCAddr       string
 	RequestTimeout time.Duration
 }
@@ -100,7 +113,21 @@ func Load() (Config, error) {
 			QueueSize:     r.IntOr("POSITION_QUEUE_SIZE", defaultPositionQueueSize),
 			ScanBatchSize: r.IntOr("POSITION_SCAN_BATCH_SIZE", defaultPositionScanBatchSize),
 		},
+		Cache: CacheConfig{
+			Shards:     r.IntOr("CACHE_SHARDS", 16),
+			TTL:        r.DurationOr("CACHE_TTL", 30*time.Second),
+			MaxEntries: r.IntOr("CACHE_MAX_ENTRIES", 1024),
+		},
+		Retry: retry.Policy{
+			MaxAttempts: r.IntOr("PUSH_RETRY_MAX_ATTEMPTS", 3),
+			Initial:     r.DurationOr("PUSH_BACKOFF_INITIAL", 100*time.Millisecond),
+			Max:         r.DurationOr("PUSH_BACKOFF_MAX", 2*time.Second),
+			Multiplier:  r.floatOr("PUSH_BACKOFF_MULTIPLIER", 2, 1, math.MaxFloat64),
+			Jitter:      r.floatOr("PUSH_BACKOFF_JITTER", 0.2, 0, 1),
+		},
 		Push: PushConfig{
+			RPS:            r.IntOr("PUSH_RATE_LIMIT_RPS", 10),
+			Burst:          r.IntOr("PUSH_RATE_LIMIT_BURST", 4),
 			GRPCAddr:       r.String("PUSH_GRPC_ADDR"),
 			RequestTimeout: r.DurationOr("PUSH_REQUEST_TIMEOUT", defaultPushRequestTimeout),
 		},
@@ -115,6 +142,12 @@ func Load() (Config, error) {
 		ShutdownTimeout: r.Duration("SHUTDOWN_TIMEOUT"),
 	}
 
+	if cfg.Cache.Shards > cfg.Cache.MaxEntries {
+		r.addError("CACHE_SHARDS", errors.New("must not exceed CACHE_MAX_ENTRIES"))
+	}
+	if cfg.Retry.Initial > cfg.Retry.Max {
+		r.addError("PUSH_BACKOFF_INITIAL", errors.New("must not exceed PUSH_BACKOFF_MAX"))
+	}
 	if cfg.Database.MinConns > cfg.Database.MaxConns {
 		r.addError("DATABASE_MIN_CONNS", errors.New("must not be greater than DATABASE_MAX_CONNS"))
 	}
@@ -258,4 +291,17 @@ func (r *envReader) LogLevel(name string) slog.Level {
 	}
 
 	return level
+}
+
+func (r *envReader) floatOr(name string, def, lower, upper float64) float64 {
+	v := os.Getenv(name)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.ParseFloat(v, 64)
+	if err != nil || math.IsNaN(n) || n < lower || n > upper {
+		r.addError(name, fmt.Errorf("expected a number in [%g, %g]", lower, upper))
+		return def
+	}
+	return n
 }

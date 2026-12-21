@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,6 +32,7 @@ import (
 	httpcreate "github.com/Chillobass/fork_template/internal/http/trip/create"
 	httpfinish "github.com/Chillobass/fork_template/internal/http/trip/finish"
 	httpget "github.com/Chillobass/fork_template/internal/http/trip/get"
+	"github.com/Chillobass/fork_template/internal/infra/cache"
 	"github.com/Chillobass/fork_template/internal/infra/kafka"
 	"github.com/Chillobass/fork_template/internal/infra/postgres"
 	"github.com/Chillobass/fork_template/internal/infra/postgres/transaction"
@@ -56,7 +58,8 @@ type App struct {
 	commandHandler *tripcommands.Handler
 	cancelPoll     context.CancelFunc
 	cancelCommand  context.CancelFunc
-	consumerDone   chan struct{}
+	background     sync.WaitGroup
+	cache          *cache.Trips
 	poller         *positions.Poller
 	push           *push.Client
 	pool           *pgxpool.Pool
@@ -97,6 +100,11 @@ func New(ctx context.Context, cfg config.Config, service string, logger *slog.Lo
 	tx := transaction.NewTxManager(pool, cfg.Database.QueryTimeout)
 	trips := repository.New(tx, cfg.Database.QueryTimeout)
 
+	cached, err := cache.New(trips, cfg.Cache, meter)
+	if err != nil {
+		return nil, err
+	}
+
 	events, err := telemetry.NewTrips(meter, trips, logger)
 	if err != nil {
 		return nil, err
@@ -106,7 +114,7 @@ func New(ctx context.Context, cfg config.Config, service string, logger *slog.Lo
 		return nil, err
 	}
 
-	pushClient, err := push.New(cfg.Push.GRPCAddr, cfg.Push.RequestTimeout, providers.Traces, meter, logger)
+	pushClient, err := push.New(cfg.Push, cfg.Retry, providers.Traces, meter, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -137,7 +145,7 @@ func New(ctx context.Context, cfg config.Config, service string, logger *slog.Lo
 	}
 
 	kafkaTracer := providers.Traces.Tracer("infra/kafka")
-	producer, err := kafka.NewProducer(cfg.Broker.Brokers, kafkaTracer)
+	producer, err := kafka.NewProducer(cfg.Broker.Brokers, kafkaTracer, cfg.Retry)
 	if err != nil {
 		return nil, err
 	}
@@ -155,11 +163,11 @@ func New(ctx context.Context, cfg config.Config, service string, logger *slog.Lo
 	}
 
 	creator := create.New(tx, trips, trips, time.Now)
-	getter := get.New(trips)
+	getter := get.New(cached)
 	listing := poslist.New(trips, trips)
 	hub := updates.NewHub(16)
 	mutations := updates.New(posadd.New(tx, trips, trips, time.Now), finish.New(tx, trips, trips, time.Now),
-		getter, hub, poller.Cancel, completion.Publish)
+		getter, hub, cached.Invalidate, poller.Cancel, completion.Publish)
 
 	handlers := &transport.Server{
 		CreateHandler:       httpcreate.New(creator, logger, events.Created),
@@ -192,7 +200,7 @@ func New(ctx context.Context, cfg config.Config, service string, logger *slog.Lo
 	healthapi.RegisterHealthServer(rpc, rpcHealth)
 	reflection.Register(rpc)
 
-	commandHandler, err := tripcommands.New(createcommand.New(tx, trips, creator), producer, cfg.Broker.DLQTopic,
+	commandHandler, err := tripcommands.New(createcommand.New(tx, trips, creator, cached.Invalidate), producer, cfg.Broker.DLQTopic,
 		logger, kafkaTracer, meter, events.Created)
 	if err != nil {
 		return nil, err
@@ -214,11 +222,11 @@ func New(ctx context.Context, cfg config.Config, service string, logger *slog.Lo
 		},
 		GRPC: rpc, grpcHealth: rpcHealth,
 		hub: hub, consumer: consumer, producer: producer, commandHandler: commandHandler,
-		consumerDone: make(chan struct{}),
-		poller:       poller,
-		push:         pushClient,
-		pool:         pool,
-		otel:         providers,
+		cache:  cached,
+		poller: poller,
+		push:   pushClient,
+		pool:   pool,
+		otel:   providers,
 	}, nil
 }
 
@@ -229,10 +237,10 @@ func (a *App) Start(ctx context.Context) {
 	workCtx, cancelCommand := context.WithCancel(ctx)
 	a.cancelPoll = cancelPoll
 	a.cancelCommand = cancelCommand
-	go func() {
-		defer close(a.consumerDone)
+	a.background.Go(func() { a.cache.Run(pollCtx) })
+	a.background.Go(func() {
 		a.consumer.Run(pollCtx, workCtx, a.commandHandler.Handle)
-	}()
+	})
 }
 
 func (a *App) Shutdown(ctx context.Context, logger *slog.Logger) error {
@@ -264,11 +272,13 @@ func (a *App) Shutdown(ctx context.Context, logger *slog.Logger) error {
 	}
 
 	err = errors.Join(err, a.poller.Shutdown(ctx))
+	done := make(chan struct{})
+	go func() { a.background.Wait(); close(done) }()
 	select {
-	case <-a.consumerDone:
+	case <-done:
 	case <-ctx.Done():
 		a.cancelCommand()
-		err = errors.Join(err, fmt.Errorf("drain Kafka consumer: %w", ctx.Err()))
+		err = errors.Join(err, fmt.Errorf("stop background tasks: %w", ctx.Err()))
 	}
 
 	if telemetryErr := a.otel.Shutdown(ctx); telemetryErr != nil {

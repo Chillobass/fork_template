@@ -19,8 +19,10 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"github.com/Chillobass/fork_template/internal/config"
 	"github.com/Chillobass/fork_template/internal/gateway/push"
 	api "github.com/Chillobass/fork_template/internal/generated/push/v1"
+	"github.com/Chillobass/fork_template/internal/infra/retry"
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
@@ -70,7 +72,8 @@ func TestRequestPosition(t *testing.T) {
 	go func() { defer close(done); _ = server.Serve(listener) }()
 	t.Cleanup(func() { server.Stop(); <-done })
 
-	client, err := push.New(listener.Addr().String(), 500*time.Millisecond, tracer, noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler))
+	client, err := push.New(config.PushConfig{GRPCAddr: listener.Addr().String(), RequestTimeout: 500 * time.Millisecond, RPS: 10, Burst: 4},
+		retry.Policy{MaxAttempts: 1}, tracer, noop.NewMeterProvider().Meter("test"), slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

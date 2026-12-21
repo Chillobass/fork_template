@@ -22,13 +22,14 @@ type tripCreator interface {
 }
 
 type Usecase struct {
-	tx      txManager
-	inbox   inbox
-	creator tripCreator
+	tx         txManager
+	inbox      inbox
+	creator    tripCreator
+	invalidate func(context.Context, uuid.UUID)
 }
 
-func New(tx txManager, inbox inbox, creator tripCreator) *Usecase {
-	return &Usecase{tx: tx, inbox: inbox, creator: creator}
+func New(tx txManager, inbox inbox, creator tripCreator, invalidate func(context.Context, uuid.UUID)) *Usecase {
+	return &Usecase{tx: tx, inbox: inbox, creator: creator, invalidate: invalidate}
 }
 
 func (u *Usecase) Create(ctx context.Context, commandID uuid.UUID, data trip.Data) (duplicate bool, err error) {
@@ -47,6 +48,9 @@ func (u *Usecase) Create(ctx context.Context, commandID uuid.UUID, data trip.Dat
 	})
 	if err != nil {
 		return false, fmt.Errorf("create trip from command: %w", err)
+	}
+	if !duplicate {
+		u.invalidate(ctx, tripID)
 	}
 	return duplicate, nil
 }

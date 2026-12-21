@@ -54,7 +54,7 @@ func setup(t *testing.T, queueSize int) (*updates.Usecase, *updates.Hub, *watch.
 	store := &store{status: trip.StatusActive}
 	hub := updates.NewHub(queueSize)
 	t.Cleanup(hub.Close)
-	uc := updates.New(store, store, store, hub, func(context.Context, uuid.UUID) bool { return false }, func(context.Context, trip.Trip) {})
+	uc := updates.New(store, store, store, hub, func(context.Context, uuid.UUID) {}, func(context.Context, uuid.UUID) bool { return false }, func(context.Context, trip.Trip) {})
 	return uc, hub, &watch.Handler{Usecase: uc}
 }
 

@@ -26,15 +26,19 @@ type Usecase struct {
 	finish           tripFinisher
 	get              tripGetter
 	hub              *Hub
+	invalidate       func(context.Context, uuid.UUID)
 	cancelPoll       func(context.Context, uuid.UUID) bool
 	publishCompleted func(context.Context, trip.Trip)
 	locks            [64]sync.Mutex
 }
 
-func New(add positionAdder, finish tripFinisher, get tripGetter, hub *Hub,
+func New(add positionAdder, finish tripFinisher, get tripGetter, hub *Hub, invalidate func(context.Context, uuid.UUID),
 	cancelPoll func(context.Context, uuid.UUID) bool, publishCompleted func(context.Context, trip.Trip),
 ) *Usecase {
-	return &Usecase{add: add, finish: finish, get: get, hub: hub, cancelPoll: cancelPoll, publishCompleted: publishCompleted}
+	return &Usecase{
+		add: add, finish: finish, get: get, hub: hub,
+		invalidate: invalidate, cancelPoll: cancelPoll, publishCompleted: publishCompleted,
+	}
 }
 
 func (u *Usecase) Add(ctx context.Context, id uuid.UUID, data trip.PositionData) (trip.Position, error) {
@@ -45,6 +49,7 @@ func (u *Usecase) Add(ctx context.Context, id uuid.UUID, data trip.PositionData)
 	if err != nil {
 		return trip.Position{}, err
 	}
+	u.invalidate(ctx, id)
 	u.cancelPoll(ctx, id)
 	u.hub.deliver(point)
 	return point, nil
@@ -67,6 +72,7 @@ func (u *Usecase) finishTrip(ctx context.Context, id uuid.UUID) (trip.Trip, erro
 	if err != nil {
 		return trip.Trip{}, err
 	}
+	u.invalidate(ctx, id)
 	u.cancelPoll(ctx, id)
 	u.hub.finish(id)
 	return value, nil

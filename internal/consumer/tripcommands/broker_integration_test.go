@@ -28,6 +28,7 @@ import (
 	"github.com/Chillobass/fork_template/internal/container"
 	api "github.com/Chillobass/fork_template/internal/generated/trip/v1"
 	"github.com/Chillobass/fork_template/internal/infra/kafka"
+	"github.com/Chillobass/fork_template/internal/infra/retry"
 )
 
 func TestTripLifecycleWithBroker(t *testing.T) {
@@ -75,7 +76,9 @@ func TestTripLifecycleWithBroker(t *testing.T) {
 	app, err := container.New(ctx, config.Config{
 		Database:        config.DatabaseConfig{URL: dbURL, MaxConns: 4, MinConns: 1, ConnectTimeout: time.Second, QueryTimeout: time.Second},
 		Positions:       config.PositionsConfig{Workers: 2, QueueSize: 10, ScanBatchSize: 10, CheckInterval: time.Hour, StaleAfter: time.Hour},
-		Push:            config.PushConfig{GRPCAddr: "127.0.0.1:1", RequestTimeout: time.Second},
+		Cache:           config.CacheConfig{Shards: 4, MaxEntries: 16, TTL: time.Minute},
+		Retry:           retry.Policy{MaxAttempts: 3, Initial: time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2},
+		Push:            config.PushConfig{RPS: 10, Burst: 4, GRPCAddr: "127.0.0.1:1", RequestTimeout: time.Second},
 		Broker:          config.BrokerConfig{Brokers: strings.Split(seeds, ","), EventsTopic: events, CommandsTopic: commands, DLQTopic: dlq, ConsumerGroup: group},
 		ShutdownTimeout: 5 * time.Second,
 	}, "test-trip-service", logger)
@@ -163,7 +166,7 @@ func sendTracedInvalidCommand(t *testing.T, ctx context.Context, brokers []strin
 	tracer := sdktrace.NewTracerProvider(sdktrace.WithSampler(sdktrace.AlwaysSample())).Tracer("test")
 	ctx, span := tracer.Start(ctx, "command source")
 	defer span.End()
-	producer, err := kafka.NewProducer(brokers, tracer)
+	producer, err := kafka.NewProducer(brokers, tracer, retry.Policy{MaxAttempts: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +196,16 @@ func checkPositionStream(t *testing.T, ctx context.Context, client api.TripServi
 		t.Fatalf("stream: %v, %v", point, err)
 	}
 
+	req := &api.GetTripRequest{TripId: tripID.String()}
+	active, err := client.GetTrip(ctx, req)
+	if err != nil || active.GetLastPositionAt() == nil {
+		t.Fatalf("stale trip after position: %v, %v", active, err)
+	}
 	finishHTTP(t, ctx, httpURL, tripID)
+	completed, err := client.GetTrip(ctx, req)
+	if err != nil || completed.GetStatus() != api.TripStatus_TRIP_STATUS_COMPLETED {
+		t.Fatalf("stale trip after finish: %v, %v", completed, err)
+	}
 	if _, err := watch.Recv(); err != io.EOF {
 		t.Fatalf("HTTP finish did not close gRPC stream: %v", err)
 	}
