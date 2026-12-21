@@ -93,7 +93,7 @@ func TestPushRetries(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				stub := &pushStub{code: tc.code, after: tc.after}
 				c := Client{
-					client: stub, limit: newBucket(1, tc.burst), timeout: 2 * time.Second, logger: slog.New(slog.DiscardHandler),
+					breaker: testBreaker(t, 5), client: stub, limit: newBucket(1, tc.burst), timeout: 2 * time.Second, logger: slog.New(slog.DiscardHandler),
 					policy:    retry.Policy{MaxAttempts: 3, Initial: 100 * time.Millisecond, Max: time.Second, Multiplier: 2},
 					decisions: noop.Int64Counter{}, requests: noop.Int64Counter{},
 				}

@@ -57,7 +57,14 @@ type CacheConfig struct {
 	MaxEntries int
 }
 
+type BreakerConfig struct {
+	Failures  int
+	OpenFor   time.Duration
+	Successes int
+}
+
 type PushConfig struct {
+	Breaker        BreakerConfig
 	RPS            int
 	Burst          int
 	GRPCAddr       string
@@ -126,6 +133,11 @@ func Load() (Config, error) {
 			Jitter:      r.floatOr("PUSH_BACKOFF_JITTER", 0.2, 0, 1),
 		},
 		Push: PushConfig{
+			Breaker: BreakerConfig{
+				Failures:  r.IntOr("PUSH_BREAKER_FAILURES", 5),
+				OpenFor:   r.DurationOr("PUSH_BREAKER_OPEN_FOR", 15*time.Second),
+				Successes: r.IntOr("PUSH_BREAKER_SUCCESSES", 2),
+			},
 			RPS:            r.IntOr("PUSH_RATE_LIMIT_RPS", 10),
 			Burst:          r.IntOr("PUSH_RATE_LIMIT_BURST", 4),
 			GRPCAddr:       r.String("PUSH_GRPC_ADDR"),

@@ -74,11 +74,14 @@ func TestTripLifecycleWithBroker(t *testing.T) {
 	t.Setenv("OTEL_TRACES_SAMPLER", "always_on")
 	logger := slog.New(slog.DiscardHandler)
 	app, err := container.New(ctx, config.Config{
-		Database:        config.DatabaseConfig{URL: dbURL, MaxConns: 4, MinConns: 1, ConnectTimeout: time.Second, QueryTimeout: time.Second},
-		Positions:       config.PositionsConfig{Workers: 2, QueueSize: 10, ScanBatchSize: 10, CheckInterval: time.Hour, StaleAfter: time.Hour},
-		Cache:           config.CacheConfig{Shards: 4, MaxEntries: 16, TTL: time.Minute},
-		Retry:           retry.Policy{MaxAttempts: 3, Initial: time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2},
-		Push:            config.PushConfig{RPS: 10, Burst: 4, GRPCAddr: "127.0.0.1:1", RequestTimeout: time.Second},
+		Database:  config.DatabaseConfig{URL: dbURL, MaxConns: 4, MinConns: 1, ConnectTimeout: time.Second, QueryTimeout: time.Second},
+		Positions: config.PositionsConfig{Workers: 2, QueueSize: 10, ScanBatchSize: 10, CheckInterval: time.Hour, StaleAfter: time.Hour},
+		Cache:     config.CacheConfig{Shards: 4, MaxEntries: 16, TTL: time.Minute},
+		Retry:     retry.Policy{MaxAttempts: 3, Initial: time.Millisecond, Max: time.Second, Multiplier: 2, Jitter: 0.2},
+		Push: config.PushConfig{
+			Breaker: config.BreakerConfig{Failures: 5, OpenFor: 15 * time.Second, Successes: 2},
+			RPS:     10, Burst: 4, GRPCAddr: "127.0.0.1:1", RequestTimeout: time.Second,
+		},
 		Broker:          config.BrokerConfig{Brokers: strings.Split(seeds, ","), EventsTopic: events, CommandsTopic: commands, DLQTopic: dlq, ConsumerGroup: group},
 		ShutdownTimeout: 5 * time.Second,
 	}, "test-trip-service", logger)

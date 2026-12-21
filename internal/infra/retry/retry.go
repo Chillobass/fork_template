@@ -22,10 +22,15 @@ type Policy struct {
 type transient struct {
 	error
 	retryAfter string
+	stop       <-chan struct{}
 }
 
 func Again(err error, retryAfter string) error {
-	return transient{error: err, retryAfter: retryAfter}
+	return AgainUntil(err, retryAfter, nil)
+}
+
+func AgainUntil(err error, retryAfter string, stop <-chan struct{}) error {
+	return transient{error: err, retryAfter: retryAfter, stop: stop}
 }
 
 func (p Policy) Do(ctx context.Context, call func() error) error {
@@ -50,6 +55,8 @@ func (p Policy) Do(ctx context.Context, call func() error) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
+		case <-failure.stop:
+			return failure.error
 		case <-time.After(delay):
 		}
 	}
