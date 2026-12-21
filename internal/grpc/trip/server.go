@@ -23,7 +23,6 @@ type (
 	WatchHandler         = watch.Handler
 )
 
-// Embed the default implementation one level below the concrete handlers.
 type Server struct {
 	defaults
 	*CreateHandler

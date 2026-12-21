@@ -145,7 +145,7 @@ func TestTripLifecycleWithBroker(t *testing.T) {
 		t.Fatalf("unexpected DLQ record: %+v", dead)
 	}
 
-	// A different command for a busy driver should roll back the inbox claim.
+	// A different command for a busy driver should roll back the inbox claim
 	conflict := uuid.New()
 	offset := send(t, ctx, broker, commands, nextDriver.String(), commandBody(conflict, user, nextDriver))
 	waitOffset(t, ctx, admin, group, commands, offset)

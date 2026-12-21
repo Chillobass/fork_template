@@ -37,7 +37,7 @@ func (h *Handler) WatchTripPositions(req *api.WatchTripPositionsRequest, stream 
 		return err
 	}
 
-	// Ending the RPC aborts any Send blocked by the client's HTTP/2 flow control.
+	// Ending the RPC aborts any Send blocked by the client's HTTP/2 flow control
 	sendCtx, stopSend := context.WithCancel(ctx)
 	defer stopSend()
 	sent := make(chan error, 1)
